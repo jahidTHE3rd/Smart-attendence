@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Attendance — Teacher Dashboard</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --mute:#6b7280; --line:#e5e7eb;
+          --ok:#16a34a; --late:#d97706; --bad:#dc2626; --udp:#7c3aed; --tcp:#0284c7; --ai:#db2777; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:18px 24px; background:var(--ink); color:#fff; display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  header .meta { color:#cbd5e1; }
+  header a { color:#93c5fd; margin-left:auto; }
+  main { display:grid; gap:16px; padding:16px; grid-template-columns: 1.3fr 1fr; max-width:1300px; margin:auto; }
+  @media (max-width: 900px) { main { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--mute); margin:0 0 10px; }
+  .stats { grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 14px; }
+  .stat b { display:block; font-size:24px; font-variant-numeric:tabular-nums; }
+  .stat span { color:var(--mute); font-size:12px; }
+  .stat.udp b { color:var(--udp); } .stat.tcp b { color:var(--tcp); }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:7px 6px; border-bottom:1px solid var(--line); }
+  th { font-size:12px; color:var(--mute); font-weight:600; }
+  td.mono { font-family:ui-monospace,Menlo,monospace; font-size:12px; color:var(--mute); }
+  .pill { display:inline-block; padding:1px 9px; border-radius:99px; font-size:12px; font-weight:600; }
+  .present { background:#dcfce7; color:var(--ok); } .late { background:#fef3c7; color:var(--late); }
+  .absent { background:#f3f4f6; color:var(--mute); } .review { background:#fee2e2; color:var(--bad); margin-left:4px; }
+  #summary { font-size:15px; border-left:4px solid var(--ai); padding-left:12px; }
+  .alert { padding:8px 10px; border-radius:8px; margin-bottom:6px; background:#f9fafb; border-left:4px solid var(--mute); }
+  .alert.high { border-color:var(--bad); background:#fef2f2; } .alert.medium { border-color:var(--late); background:#fffbeb; }
+  .alert.low { border-color:var(--tcp); } .alert small { color:var(--mute); margin-right:6px; }
+  #log { font-family:ui-monospace,Menlo,monospace; font-size:12px; max-height:360px; overflow:auto; }
+  #log div { padding:2px 0; border-bottom:1px dashed var(--line); }
+  .tag { display:inline-block; width:52px; font-weight:700; }
+  .tag.UDP { color:var(--udp); } .tag.TCP { color:var(--tcp); } .tag.AGENT { color:var(--ai); } .tag.INFO, .tag.HTTP { color:var(--mute); }
+  .drop { color:var(--bad); }
+  .bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; margin-top:6px; }
+  .bar i { display:block; height:100%; background:var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Smart Attendance</h1>
+  <span class="meta" id="meta">connecting…</span>
+  <a href="/export.csv">Export CSV</a>
+</header>
+<main>
+  <section class="stats">
+    <div class="stat"><b id="sPresent">0</b><span>present</span></div>
+    <div class="stat"><b id="sLate">0</b><span>late</span></div>
+    <div class="stat"><b id="sAbsent">0</b><span>not checked in</span></div>
+    <div class="stat udp"><b id="sUdp">0</b><span>UDP beacons received</span></div>
+    <div class="stat udp"><b id="sDrop">0%</b><span>UDP lost</span><div class="bar"><i id="dropBar" style="width:0"></i></div></div>
+    <div class="stat tcp"><b id="sTcp">0</b><span>TCP check-ins confirmed</span></div>
+    <div class="stat tcp"><b id="sRej">0</b><span>TCP rejected</span></div>
+  </section>
+
+  <div class="card" style="grid-column:1/-1">
+    <h2>AI agent summary</h2>
+    <div id="summary">…</div>
+  </div>
+
+  <div class="card">
+    <h2>Roster</h2>
+    <table><thead><tr><th>ID</th><th>Name</th><th>Status</th><th>Time</th><th>Device</th></tr></thead>
+    <tbody id="roster"></tbody></table>
+  </div>
+
+  <div>
+    <div class="card" style="margin-bottom:16px">
+      <h2>Agent alerts</h2>
+      <div id="alerts"><span style="color:var(--mute)">No alerts yet.</span></div>
+    </div>
+    <div class="card">
+      <h2>Live protocol log</h2>
+      <div id="log"></div>
+    </div>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function tick() {
+  let s;
+  try { s = await (await fetch('/api/state')).json(); }
+  catch { $('meta').textContent = 'server offline'; return; }
+
+  const mm = Math.floor(s.elapsed / 60), ss = String(s.elapsed % 60).padStart(2, '0');
+  $('meta').textContent = `Class ${s.class_code} · ${mm}:${ss} elapsed · late after ${s.late_after}s`;
+
+  const ids = [...new Set([...Object.keys(s.roster), ...Object.keys(s.checkins)])].sort();
+  let p = 0, l = 0, a = 0;
+  $('roster').innerHTML = ids.map(id => {
+    const r = s.checkins[id];
+    const st = r ? r.status : 'absent';
+    if (st === 'present') p++; else if (st === 'late') l++; else a++;
+    return `<tr><td class="mono">${esc(id)}</td><td>${esc(r ? r.name : s.roster[id])}</td>
+      <td><span class="pill ${st}">${st}</span>${r && r.flag ? '<span class="pill review">review</span>' : ''}</td>
+      <td class="mono">${r ? esc(r.time) : '—'}</td><td class="mono">${r ? esc(r.device.slice(0, 8)) : ''}</td></tr>`;
+  }).join('');
+  $('sPresent').textContent = p; $('sLate').textContent = l; $('sAbsent').textContent = a;
+
+  const st = s.stats, loss = st.udp_received ? st.udp_dropped / st.udp_received : 0;
+  $('sUdp').textContent = st.udp_received;
+  $('sDrop').textContent = Math.round(loss * 100) + '%';
+  $('dropBar').style.width = (loss * 100) + '%';
+  $('sTcp').textContent = st.tcp_accepted; $('sRej').textContent = st.tcp_rejected;
+
+  $('summary').textContent = s.summary;
+  if (s.alerts.length) {
+    $('alerts').innerHTML = s.alerts.slice().reverse().map(x =>
+      `<div class="alert ${x.level}"><small>${esc(x.t)} · ${x.level}</small>${esc(x.text)}</div>`).join('');
+  }
+  const log = $('log'), atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 5;
+  log.innerHTML = s.events.map(e =>
+    `<div class="${e.msg.startsWith('DROPPED') ? 'drop' : ''}">${esc(e.t)} <span class="tag ${e.proto}">${e.proto}</span>${esc(e.msg)}</div>`).join('');
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+tick(); setInterval(tick, 1000);
+</script>
+</body>
+</html>
